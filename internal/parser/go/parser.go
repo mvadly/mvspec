@@ -1,7 +1,6 @@
 package goparser
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -51,8 +50,16 @@ type Annotation struct {
 	Params      []Param
 	Success     []Response
 	Failure     []Response
+	Examples    []Example
 	Router      string
 	Security    []string
+}
+
+type Example struct {
+	Name     string
+	Code     int
+	Request  string
+	Response string
 }
 
 type Param struct {
@@ -261,9 +268,13 @@ func (p *Parser) parseAnnotations() error {
 					}
 				case "Router":
 					anno.Router = value
-				case "Security":
-					anno.Security = append(anno.Security, value)
+			case "Example":
+				if ex := parseExample(value); ex != nil {
+					anno.Examples = append(anno.Examples, *ex)
 				}
+			case "Security":
+				anno.Security = append(anno.Security, value)
+			}
 			}
 
 			if anno.Summary != "" || anno.Router != "" {
@@ -379,270 +390,12 @@ func (p *Parser) generateSpec() *generator.OpenAPISpec {
 		}
 
 		var op generator.Operation
-		for _, o := range p.operas {
-			matched := false
-			var anno *Annotation
+		anno := p.findAnnotation(route, fullPath)
 
-			if o.Handler == route.Handler {
-				matched = true
-				anno = o.Annotation
-			}
-
-			if !matched && o.Annotation.Router != "" {
-				routerPath := util.ExtractPathFromRouter(o.Annotation.Router)
-				if routerPath == fullPath {
-					matched = true
-					anno = o.Annotation
-				}
-			}
-
-			if !matched {
-				routeMethod := util.ExtractMethodFromHandler(route.Handler)
-				if routeMethod != "" && util.ContainsIgnoreCase(o.Handler, routeMethod) {
-					matched = true
-					anno = o.Annotation
-				}
-			}
-
-			if !matched && o.Annotation.Router != "" {
-				routeMethod := util.ExtractMethodFromHandler(route.Handler)
-				if routeMethod != "" && util.ContainsIgnoreCase(o.Handler, routeMethod) {
-					routerPath := util.ExtractPathFromRouter(o.Annotation.Router)
-					if routerPath == fullPath {
-						matched = true
-						anno = o.Annotation
-					}
-				}
-			}
-
-			if !matched && o.Annotation.Router != "" {
-				routeMethod := util.ExtractMethodFromHandler(route.Handler)
-				if routeMethod != "" && util.ContainsIgnoreCase(o.Handler, routeMethod) {
-					routerPath := util.ExtractPathFromRouter(o.Annotation.Router)
-					if routerPath == fullPath {
-						matched = true
-						anno = o.Annotation
-					}
-				}
-			}
-
-			if matched && anno != nil {
-				op.Summary = anno.Summary
-				op.Description = anno.Description
-				op.Tags = anno.Tags
-
-				if anno.Accept != "" {
-					op.Consumes = strings.Split(anno.Accept, ",")
-					for i := range op.Consumes {
-						op.Consumes[i] = strings.TrimSpace(op.Consumes[i])
-					}
-				}
-				if anno.Produce != "" {
-					op.Produces = strings.Split(anno.Produce, ",")
-					for i := range op.Produces {
-						op.Produces[i] = strings.TrimSpace(op.Produces[i])
-					}
-				}
-
-				for _, param := range anno.Params {
-					// Create request body for "body" type OR "@Param body formData TypeName" (struct body)
-					// formData with file type should be individual parameter, not request body
-					isBodyParam := param.In == "body" || (param.In == "formData" && param.Name == "body")
-					if isBodyParam {
-						schemaRef := param.Type
-						if !strings.HasPrefix(schemaRef, "#/") {
-							if strings.HasPrefix(schemaRef, "{") {
-								schemaRef = strings.Trim(schemaRef, "{}")
-							}
-							schemaRef = "#/components/schemas/" + schemaRef
-						}
-						schemaRef = strings.ReplaceAll(schemaRef, "response.", "")
-						schemaRef = strings.ReplaceAll(schemaRef, "models.", "")
-						schemaRef = strings.ReplaceAll(schemaRef, "util.", "")
-
-						contentType := "application/json"
-						if anno.Accept != "" {
-							// Use content type from @Accept annotation
-							contentType = strings.TrimSpace(anno.Accept)
-						}
-
-						op.RequestBody = &generator.RequestBody{
-							Description: param.Description,
-							Required:    param.Required,
-							Content: map[string]generator.MediaType{
-								contentType: {
-									Schema: generator.Schema{Ref: schemaRef},
-								},
-							},
-						}
-						continue
-					}
-					// Detect file type for individual parameters
-					schemaType := param.Type
-					schemaFormat := ""
-					if param.Type == "file" {
-						schemaType = "string"
-						schemaFormat = "binary"
-					}
-
-					pm := generator.Parameter{
-						Name:        param.Name,
-						In:          param.In,
-						Required:    param.Required,
-						Description: param.Description,
-						Schema:      generator.Schema{Type: schemaType, Format: schemaFormat},
-					}
-					op.Parameters = append(op.Parameters, pm)
-				}
-
-				for _, succ := range anno.Success {
-					respRef := succ.Type
-					respRef = util.CleanRef(respRef)
-					resp := generator.Response{
-						Description: succ.Description,
-						Content: map[string]generator.MediaType{
-							"application/json": {
-								Schema: generator.Schema{Ref: respRef},
-							},
-						},
-						Example:        util.ParseJSONExample(succ.Example),
-						RequestExample: util.ParseJSONExample(succ.RequestExample),
-					}
-					if op.Responses == nil {
-						op.Responses = make(map[string]generator.Response)
-					}
-					op.Responses[fmt.Sprintf("%d", succ.Code)] = resp
-				}
-
-				for _, fail := range anno.Failure {
-					respRef := fail.Type
-					respRef = util.CleanRef(respRef)
-					resp := generator.Response{
-						Description: fail.Description,
-						Content: map[string]generator.MediaType{
-							"application/json": {
-								Schema: generator.Schema{Ref: respRef},
-							},
-						},
-						Example:        util.ParseJSONExample(fail.Example),
-						RequestExample: util.ParseJSONExample(fail.RequestExample),
-					}
-					if op.Responses == nil {
-						op.Responses = make(map[string]generator.Response)
-					}
-					op.Responses[fmt.Sprintf("%d", fail.Code)] = resp
-				}
-				break
-			}
-		}
-
-		if op.Summary == "" {
-			if route.Handler != "" {
-				op.Summary = route.Handler
-			} else {
-				routeMethod := extractMethodFromHandler(route.Handler)
-				for _, o := range p.operas {
-					if o.Annotation.Router != "" && routeMethod != "" && containsIgnoreCase(o.Handler, routeMethod) {
-						routerParts := strings.Fields(o.Annotation.Router)
-						if len(routerParts) >= 1 {
-							routerPath := routerParts[0]
-							if !strings.HasPrefix(routerPath, "/") {
-								routerPath = "/" + routerPath
-							}
-							if routerPath == fullPath {
-								anno := o.Annotation
-								op.Summary = anno.Summary
-								op.Description = anno.Description
-								op.Tags = anno.Tags
-
-for _, param := range anno.Params {
-									isBodyParam := param.In == "body" || (param.In == "formData" && param.Name == "body")
-									if isBodyParam {
-										schemaRef := param.Type
-										if !strings.HasPrefix(schemaRef, "#/") {
-											if strings.HasPrefix(schemaRef, "{") {
-												schemaRef = strings.Trim(schemaRef, "{}")
-											}
-											schemaRef = "#/components/schemas/" + schemaRef
-										}
-										schemaRef = util.CleanRef(schemaRef)
-
-										contentType := "application/json"
-										if param.In == "formData" {
-											contentType = "multipart/form-data"
-										}
-										if param.In == "formData" && param.Name == "body" && strings.Contains(anno.Accept, "application/x-www-form-urlencoded") {
-											contentType = "application/x-www-form-urlencoded"
-										}
-
-										op.RequestBody = &generator.RequestBody{
-											Description: param.Description,
-											Required:    param.Required,
-											Content: map[string]generator.MediaType{
-												contentType: {
-													Schema: generator.Schema{Ref: schemaRef},
-												},
-											},
-										}
-										continue
-									}
-									pm := generator.Parameter{
-										Name:        param.Name,
-										In:          param.In,
-										Required:    param.Required,
-										Description: param.Description,
-										Schema:      generator.Schema{Type: param.Type},
-									}
-									op.Parameters = append(op.Parameters, pm)
-								}
-
-								for _, succ := range anno.Success {
-									respRef := succ.Type
-									respRef = strings.ReplaceAll(respRef, "response.", "")
-									respRef = strings.ReplaceAll(respRef, "models.", "")
-									respRef = strings.ReplaceAll(respRef, "util.", "")
-									resp := generator.Response{
-										Description: succ.Description,
-										Content: map[string]generator.MediaType{
-											"application/json": {
-												Schema: generator.Schema{Ref: respRef},
-											},
-										},
-										Example:        parseJSONExample(succ.Example),
-										RequestExample: parseJSONExample(succ.RequestExample),
-									}
-									if op.Responses == nil {
-										op.Responses = make(map[string]generator.Response)
-									}
-									op.Responses[fmt.Sprintf("%d", succ.Code)] = resp
-								}
-
-								for _, fail := range anno.Failure {
-									respRef := fail.Type
-									respRef = strings.ReplaceAll(respRef, "response.", "")
-									respRef = strings.ReplaceAll(respRef, "models.", "")
-									respRef = strings.ReplaceAll(respRef, "util.", "")
-									resp := generator.Response{
-										Description: fail.Description,
-										Content: map[string]generator.MediaType{
-											"application/json": {
-												Schema: generator.Schema{Ref: respRef},
-											},
-										},
-										Example:        parseJSONExample(fail.Example),
-										RequestExample: parseJSONExample(fail.RequestExample),
-									}
-									if op.Responses == nil {
-										op.Responses = make(map[string]generator.Response)
-									}
-									op.Responses[fmt.Sprintf("%d", fail.Code)] = resp
-								}
-								break
-							}
-						}
-					}
-				}
-			}
+		if anno != nil {
+			p.applyAnnotation(&op, anno)
+		} else if route.Handler != "" {
+			op.Summary = route.Handler
 		}
 
 		spec.Paths[fullPath][strings.ToLower(route.Method)] = op
@@ -655,27 +408,24 @@ for _, param := range anno.Params {
 		}
 
 		for _, f := range t.Fields {
-			// Determine which tag to use - prefer form tag
 			propTag := f.JSONTag
 			if f.FormTag != "" {
 				propTag = f.FormTag
 			}
-			
-			// Detect file type - check if type contains anything related to file or multipart
+
 			typeForCheck := f.Type
-			isFileType := strings.Contains(typeForCheck, "FileHeader") || 
-			               strings.Contains(typeForCheck, "multipart") || 
-			               strings.Contains(typeForCheck, "file")
-			
+			isFileType := strings.Contains(typeForCheck, "FileHeader") ||
+				strings.Contains(typeForCheck, "multipart") ||
+				strings.Contains(typeForCheck, "file")
+
 			prop := generator.Schema{
-				Type: "object",  // Default for objects/arrays
+				Type: "object",
 			}
 			if isFileType {
 				prop.Format = "binary"
 				prop.Type = "string"
-			} else if f.Type == "string" || f.Type == "int" || f.Type == "int64" || f.Type == "bool" || 
-			          f.Type == "float64" || f.Type == "uint" || f.Type == "uint64" {
-				// Simple types - use inferJSONType
+			} else if f.Type == "string" || f.Type == "int" || f.Type == "int64" || f.Type == "bool" ||
+				f.Type == "float64" || f.Type == "uint" || f.Type == "uint64" {
 				prop.Type = inferJSONType(f.Type)
 			}
 			schema.Properties[propTag] = prop
@@ -687,6 +437,168 @@ for _, param := range anno.Params {
 	return spec
 }
 
+// findAnnotation finds the matching annotation for a route by trying multiple strategies.
+func (p *Parser) findAnnotation(route Route, fullPath string) *Annotation {
+	for _, o := range p.operas {
+		// Strategy 1: Match by handler name
+		if o.Handler == route.Handler {
+			return o.Annotation
+		}
+
+		// Strategy 2: Match by router path + method in annotation
+		if o.Annotation.Router != "" {
+			routerPath := util.ExtractPathFromRouter(o.Annotation.Router)
+			routerMethod := util.ExtractMethodFromRouter(o.Annotation.Router)
+			if routerPath == fullPath && (routerMethod == "" || routerMethod == strings.ToUpper(route.Method)) {
+				return o.Annotation
+			}
+		}
+
+		// Strategy 3: Match by handler method name similarity + router path
+		routeMethod := util.ExtractMethodFromHandler(route.Handler)
+		if routeMethod != "" && util.ContainsIgnoreCase(o.Handler, routeMethod) {
+			if o.Annotation.Router == "" {
+				return o.Annotation
+			}
+			routerPath := util.ExtractPathFromRouter(o.Annotation.Router)
+			if routerPath == fullPath {
+				return o.Annotation
+			}
+		}
+	}
+	return nil
+}
+
+// applyAnnotation applies annotation data to an operation.
+func (p *Parser) applyAnnotation(op *generator.Operation, anno *Annotation) {
+	op.Summary = anno.Summary
+	op.Description = anno.Description
+	op.Tags = anno.Tags
+
+	for _, param := range anno.Params {
+		// Create request body for "body" type OR "@Param body formData TypeName" (struct body)
+		isBodyParam := param.In == "body" || (param.In == "formData" && param.Name == "body")
+		if isBodyParam {
+			schemaRef := param.Type
+			if !strings.HasPrefix(schemaRef, "#/") {
+				if strings.HasPrefix(schemaRef, "{") {
+					schemaRef = strings.Trim(schemaRef, "{}")
+				}
+				schemaRef = "#/components/schemas/" + schemaRef
+			}
+			schemaRef = util.CleanRef(schemaRef)
+
+			contentType := "application/json"
+			if anno.Accept != "" {
+				contentType = normalizeContentType(strings.TrimSpace(anno.Accept))
+			}
+			// Override content type for formData params
+			if param.In == "formData" {
+				contentType = "multipart/form-data"
+				if strings.Contains(anno.Accept, "application/x-www-form-urlencoded") {
+					contentType = "application/x-www-form-urlencoded"
+				}
+			}
+
+			op.RequestBody = &generator.RequestBody{
+				Description: param.Description,
+				Required:    param.Required,
+				Content: map[string]generator.MediaType{
+					contentType: {
+						Schema: generator.Schema{Ref: schemaRef},
+					},
+				},
+			}
+			continue
+		}
+
+		// Detect file type for individual parameters
+		schemaType := param.Type
+		schemaFormat := ""
+		if param.Type == "file" {
+			schemaType = "string"
+			schemaFormat = "binary"
+		}
+
+		pm := generator.Parameter{
+			Name:        param.Name,
+			In:          param.In,
+			Required:    param.Required,
+			Description: param.Description,
+			Schema:      generator.Schema{Type: schemaType, Format: schemaFormat},
+		}
+		op.Parameters = append(op.Parameters, pm)
+	}
+
+	for _, succ := range anno.Success {
+		respRef := util.CleanRef(succ.Type)
+		examples := []generator.Example{}
+		if ex := util.ParseJSONExample(succ.Example); ex != nil || util.ParseJSONExample(succ.RequestExample) != nil {
+			examples = append(examples, generator.Example{
+				Name:     succ.Description,
+				Request:  util.ParseJSONExample(succ.RequestExample),
+				Response: util.ParseJSONExample(succ.Example),
+			})
+		}
+		for _, ex := range anno.Examples {
+			if ex.Code == succ.Code {
+				examples = append(examples, generator.Example{
+					Name:     ex.Name,
+					Request:  util.ParseJSONExample(ex.Request),
+					Response: util.ParseJSONExample(ex.Response),
+				})
+			}
+		}
+		resp := generator.Response{
+			Description: succ.Description,
+			Content: map[string]generator.MediaType{
+				"application/json": {
+					Schema: generator.Schema{Ref: respRef},
+				},
+			},
+			Examples: examples,
+		}
+		if op.Responses == nil {
+			op.Responses = make(map[string]generator.Response)
+		}
+		op.Responses[fmt.Sprintf("%d", succ.Code)] = resp
+	}
+
+	for _, fail := range anno.Failure {
+		respRef := util.CleanRef(fail.Type)
+		examples := []generator.Example{}
+		if ex := util.ParseJSONExample(fail.Example); ex != nil || util.ParseJSONExample(fail.RequestExample) != nil {
+			examples = append(examples, generator.Example{
+				Name:     fail.Description,
+				Request:  util.ParseJSONExample(fail.RequestExample),
+				Response: util.ParseJSONExample(fail.Example),
+			})
+		}
+		for _, ex := range anno.Examples {
+			if ex.Code == fail.Code {
+				examples = append(examples, generator.Example{
+					Name:     ex.Name,
+					Request:  util.ParseJSONExample(ex.Request),
+					Response: util.ParseJSONExample(ex.Response),
+				})
+			}
+		}
+		resp := generator.Response{
+			Description: fail.Description,
+			Content: map[string]generator.MediaType{
+				"application/json": {
+					Schema: generator.Schema{Ref: respRef},
+				},
+			},
+			Examples: examples,
+		}
+		if op.Responses == nil {
+			op.Responses = make(map[string]generator.Response)
+		}
+		op.Responses[fmt.Sprintf("%d", fail.Code)] = resp
+	}
+}
+
 func splitTags(s string) []string {
 	var tags []string
 	for _, t := range strings.Split(s, ",") {
@@ -696,6 +608,21 @@ func splitTags(s string) []string {
 		}
 	}
 	return tags
+}
+
+func normalizeContentType(ct string) string {
+	aliases := map[string]string{
+		"json":  "application/json",
+		"xml":   "application/xml",
+		"html":  "text/html",
+		"text":  "text/plain",
+		"form":  "application/x-www-form-urlencoded",
+		"multipart": "multipart/form-data",
+	}
+	if normalized, ok := aliases[strings.ToLower(ct)]; ok {
+		return normalized
+	}
+	return ct
 }
 
 func parseParam(s string) *Param {
@@ -726,9 +653,7 @@ func parseResponse(s string, success bool) *Response {
 			return nil
 		}
 		code := 200
-		if !success {
-			fmt.Sscanf(parts[0], "%d", &code)
-		}
+		fmt.Sscanf(parts[0], "%d", &code)
 		return &Response{
 			Code:        code,
 			Type:        parts[1],
@@ -737,9 +662,7 @@ func parseResponse(s string, success bool) *Response {
 	}
 
 	code := 200
-	if !success {
-		fmt.Sscanf(matches[1], "%d", &code)
-	}
+	fmt.Sscanf(matches[1], "%d", &code)
 
 	remainder := s[len(matches[0]):]
 	responseExample := ""
@@ -762,6 +685,71 @@ func parseResponse(s string, success bool) *Response {
 		Description:    matches[3],
 		Example:        responseExample,
 		RequestExample: requestExample,
+	}
+}
+
+func parseExample(s string) *Example {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+
+	nameRe := regexp.MustCompile(`^"([^"]+)"`)
+	nameMatch := nameRe.FindStringSubmatch(s)
+	if len(nameMatch) < 2 {
+		return nil
+	}
+	name := nameMatch[1]
+	remainder := strings.TrimSpace(s[len(nameMatch[0]):])
+
+	code := 200
+	if len(remainder) > 0 && remainder[0] >= '0' && remainder[0] <= '9' {
+		codeEnd := 0
+		for codeEnd < len(remainder) && remainder[codeEnd] >= '0' && remainder[codeEnd] <= '9' {
+			codeEnd++
+		}
+		fmt.Sscanf(remainder[:codeEnd], "%d", &code)
+		remainder = strings.TrimSpace(remainder[codeEnd:])
+	}
+
+	requestJSON := ""
+	responseJSON := ""
+
+	reqIdx := strings.Index(remainder, "request:")
+	respIdx := strings.Index(remainder, "response:")
+
+	if reqIdx != -1 && (respIdx == -1 || reqIdx < respIdx) {
+		responseJSON = strings.TrimSpace(remainder[:reqIdx])
+		reqPart := remainder[reqIdx+8:]
+		if respIdx != -1 {
+			requestJSON = strings.TrimSpace(reqPart[:respIdx-(reqIdx+8)])
+			respPart := strings.TrimSpace(remainder[respIdx+9:])
+			if idx := strings.Index(respPart, "//"); idx > 0 {
+				respPart = strings.TrimSpace(respPart[:idx])
+			}
+			responseJSON = respPart
+		} else {
+			if idx := strings.Index(reqPart, "//"); idx > 0 {
+				reqPart = reqPart[:idx]
+			}
+			requestJSON = strings.TrimSpace(reqPart)
+		}
+	} else if respIdx != -1 {
+		requestJSON = strings.TrimSpace(remainder[:respIdx])
+		respPart := strings.TrimSpace(remainder[respIdx+9:])
+		if idx := strings.Index(respPart, "//"); idx > 0 {
+			respPart = strings.TrimSpace(respPart[:idx])
+		}
+		responseJSON = respPart
+	} else {
+		responseJSON = strings.TrimSpace(remainder)
+	}
+
+	return &Example{
+		Name:     name,
+		Code:     code,
+		Request:  requestJSON,
+		Response: responseJSON,
 	}
 }
 
@@ -810,42 +798,4 @@ func inferJSONType(goType string) string {
 	}
 }
 
-func extractPathFromRouter(router string) string {
-	parts := strings.Fields(router)
-	if len(parts) >= 1 {
-		path := parts[0]
-		if !strings.HasPrefix(path, "/") {
-			path = "/" + path
-		}
-		return path
-	}
-	return ""
-}
 
-func extractMethodFromHandler(handler string) string {
-	if handler == "" {
-		return ""
-	}
-	parts := strings.Split(handler, ".")
-	if len(parts) > 0 {
-		method := parts[len(parts)-1]
-		method = strings.TrimPrefix(method, "*")
-		return method
-	}
-	return ""
-}
-
-func containsIgnoreCase(s, substr string) bool {
-	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
-}
-
-func parseJSONExample(jsonStr string) interface{} {
-	if jsonStr == "" {
-		return nil
-	}
-	var result interface{}
-	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
-		return nil
-	}
-	return result
-}

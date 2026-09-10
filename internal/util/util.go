@@ -30,6 +30,16 @@ func ExtractPathFromRouter(router string) string {
 	return ""
 }
 
+func ExtractMethodFromRouter(router string) string {
+	parts := strings.Fields(router)
+	for _, p := range parts {
+		if strings.HasPrefix(p, "[") && strings.HasSuffix(p, "]") {
+			return strings.ToUpper(strings.Trim(p, "[]"))
+		}
+	}
+	return ""
+}
+
 func ExtractMethodFromHandler(handler string) string {
 	if handler == "" {
 		return ""

@@ -133,6 +133,7 @@ func main() {
 		// @Failure 400 {object} APIResponse
 		// @Router /api/features/users [post]
 		users.POST("", createUser)
+		users.POST("", createUser)
 
 		// @Summary Update user
 		// @Description Updates an existing user
@@ -299,6 +300,8 @@ func getUserByID(c *gin.Context) {
 // @Param body body UserRequest true "User data"
 // @Success 201 {object} User
 // @Failure 400 {object} APIResponse
+// @Example "success" 201 request:{"name":"John","email":"john@example.com","age":30} response:{"id":1,"name":"John","email":"john@example.com","age":30}
+// @Example "validation_error" 400 request:{"name":"","email":"invalid"} response:{"code":"99","message":"Validation failed: name is required"}
 // @Router /api/features/users [post]
 func createUser(c *gin.Context) {
 	var req UserRequest
@@ -332,6 +335,8 @@ func createUser(c *gin.Context) {
 // @Success 200 {object} User
 // @Failure 400 {object} APIResponse
 // @Failure 404 {object} APIResponse
+// @Example "success" 200 request:{"name":"John Updated","email":"john@example.com","age":31} response:{"id":1,"name":"John Updated","email":"john@example.com","age":31}
+// @Example "not_found" 404 response:{"code":"99","message":"User not found"}
 // @Router /api/features/users/{id} [put]
 func updateUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))

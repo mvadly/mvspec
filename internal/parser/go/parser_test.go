@@ -355,104 +355,68 @@ func TestParseResponse(t *testing.T) {
 	}
 }
 
-func TestExtractPathFromRouter(t *testing.T) {
+func TestParseExample(t *testing.T) {
 	tests := []struct {
 		input    string
-		expected string
+		expected *Example
 	}{
-		{"/api/users", "/api/users"},
-		{"api/users", "/api/users"},
-		{"no-slash", "/no-slash"},
-		{"", ""},
-		{"/v1", "/v1"},
+		{
+			input:    `"success" 200 request:{"name":"John"} response:{"id":1}`,
+			expected: &Example{Name: "success", Code: 200, Request: `{"name":"John"}`, Response: `{"id":1}`},
+		},
+		{
+			input:    `"bad_request" 400 request:{"name":""} response:{"error":"required"}`,
+			expected: &Example{Name: "bad_request", Code: 400, Request: `{"name":""}`, Response: `{"error":"required"}`},
+		},
+		{
+			input:    `"success" request:{"key":"val"} response:{"ok":true}`,
+			expected: &Example{Name: "success", Code: 200, Request: `{"key":"val"}`, Response: `{"ok":true}`},
+		},
+		{
+			input:    `"only_response" 201 {"created":true}`,
+			expected: &Example{Name: "only_response", Code: 201, Response: `{"created":true}`},
+		},
+		{
+			input:    `"only_request" 200 request:{"data":1}`,
+			expected: &Example{Name: "only_request", Code: 200, Request: `{"data":1}`},
+		},
+		{
+			input:    `"with_response_key" 400 response:{"err":"bad"}`,
+			expected: &Example{Name: "with_response_key", Code: 400, Response: `{"err":"bad"}`},
+		},
+		{
+			input:    "",
+			expected: nil,
+		},
+		{
+			input:    `no_quotes_here`,
+			expected: nil,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			result := extractPathFromRouter(tt.input)
-			if result != tt.expected {
-				t.Errorf("extractPathFromRouter(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestExtractMethodFromHandler(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"UserController.GetUser", "GetUser"},
-		{"*UserService.Create", "Create"},
-		{"simple", "simple"},
-		{"", ""},
-		{"Controller.ActionName", "ActionName"},
-		{"*Service.DoSomething", "DoSomething"},
-		{"a.b.c", "c"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			result := extractMethodFromHandler(tt.input)
-			if result != tt.expected {
-				t.Errorf("extractMethodFromHandler(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestContainsIgnoreCase(t *testing.T) {
-	tests := []struct {
-		s       string
-		substr  string
-		expected bool
-	}{
-		{"Hello World", "hello", true},
-		{"Hello World", "WORLD", true},
-		{"Hello World", "xyz", false},
-		{"", "", true},
-		{"Hello", "", true},
-		{"", "hello", false},
-		{"Test123", "test", true},
-		{"TEST", "test", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.s+"_"+tt.substr, func(t *testing.T) {
-			result := containsIgnoreCase(tt.s, tt.substr)
-			if result != tt.expected {
-				t.Errorf("containsIgnoreCase(%q, %q) = %v, want %v", tt.s, tt.substr, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestParseJSONExample(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected interface{}
-	}{
-		{`{"key":"value"}`, map[string]interface{}{"key": "value"}},
-		{`["a","b"]`, []interface{}{"a", "b"}},
-		{`"string"`, "string"},
-		{`123`, 123.0},
-		{`true`, true},
-		{`null`, nil},
-		{"invalid{json", nil},
-		{"", nil},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			result := parseJSONExample(tt.input)
+			result := parseExample(tt.input)
 			if tt.expected == nil {
 				if result != nil {
-					t.Errorf("parseJSONExample(%q) = %v, want nil", tt.input, result)
+					t.Errorf("parseExample() = %v, want nil", result)
 				}
 				return
 			}
 			if result == nil {
-				t.Errorf("parseJSONExample(%q) = nil, want %v", tt.input, tt.expected)
+				t.Fatalf("parseExample() = nil, want %v", tt.expected)
+			}
+			if result.Name != tt.expected.Name {
+				t.Errorf("Name = %q, want %q", result.Name, tt.expected.Name)
+			}
+			if result.Code != tt.expected.Code {
+				t.Errorf("Code = %d, want %d", result.Code, tt.expected.Code)
+			}
+			if result.Request != tt.expected.Request {
+				t.Errorf("Request = %q, want %q", result.Request, tt.expected.Request)
+			}
+			if result.Response != tt.expected.Response {
+				t.Errorf("Response = %q, want %q", result.Response, tt.expected.Response)
 			}
 		})
 	}
@@ -1003,4 +967,31 @@ type UserList struct {
 	}
 
 	os.Remove(cfg.Output)
+}
+func TestNormalizeContentType(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"json", "application/json"},
+		{"JSON", "application/json"},
+		{"xml", "application/xml"},
+		{"XML", "application/xml"},
+		{"html", "text/html"},
+		{"text", "text/plain"},
+		{"form", "application/x-www-form-urlencoded"},
+		{"multipart", "multipart/form-data"},
+		{"application/json", "application/json"},
+		{"application/xml", "application/xml"},
+		{"multipart/form-data", "multipart/form-data"},
+		{"custom/type", "custom/type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := normalizeContentType(tt.input)
+			if got != tt.expected {
+				t.Errorf("normalizeContentType(%q) = %q, want %q", tt.input, got, tt.expected)
+			}
+		})
+	}
 }

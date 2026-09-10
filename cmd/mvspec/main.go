@@ -7,12 +7,13 @@ import (
 	"strings"
 
 	"github.com/mvadly/mvspec/internal/config"
+	"github.com/mvadly/mvspec/internal/generator"
 	goparser "github.com/mvadly/mvspec/internal/parser/go"
 	jsparser "github.com/mvadly/mvspec/internal/parser/js"
 )
 
 var (
-	version = "v1.0.5"
+	version = "v1.0.6"
 
 	lang       string
 	output     string
@@ -75,6 +76,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "postman":
+			if err := runPostman(args[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 
@@ -111,6 +118,70 @@ func runGenerate() error {
 	default:
 		return fmt.Errorf("unsupported language: %s", lang)
 	}
+}
+
+// runPostman converts an OpenAPI spec (mv-spec.json) into a Postman
+// Collection v2.1.0. Request bodies are populated from the spec's response
+// examples so imported requests carry realistic values instead of an empty
+// schema-generated body.
+//
+// Usage:
+//
+//	mvspec postman [-i mv-spec.json] [-o api.postman_collection.json]
+func runPostman(argv []string) error {
+	fs := flag.NewFlagSet("postman", flag.ContinueOnError)
+	in := fs.String("i", "mv-spec.json", "Input OpenAPI spec file")
+	out := fs.String("o", "", "Output Postman collection file")
+	if err := fs.Parse(argv); err != nil {
+		return err
+	}
+
+	if _, err := os.Stat(*in); err != nil {
+		return fmt.Errorf("spec file %q not found — run mvspec first", *in)
+	}
+
+	spec, err := generator.LoadSpec(*in)
+	if err != nil {
+		return err
+	}
+
+	outFile := *out
+	if outFile == "" {
+		outFile = defaultPostmanName(spec)
+	}
+
+	col := generator.ToPostman(spec)
+	if err := generator.WritePostman(outFile, col); err != nil {
+		return err
+	}
+
+	fmt.Printf("Import %s into Postman (File > Import).\n", outFile)
+	return nil
+}
+
+func defaultPostmanName(spec *generator.OpenAPISpec) string {
+	base := "api"
+	if spec != nil && spec.Info.Title != "" {
+		base = sanitizeFilename(spec.Info.Title)
+	}
+	return base + ".postman_collection.json"
+}
+
+func sanitizeFilename(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == ' ' || r == '-' || r == '_':
+			b.WriteRune('-')
+		}
+	}
+	name := strings.Trim(b.String(), "-")
+	if name == "" {
+		return "api"
+	}
+	return name
 }
 
 func detectLanguage() string {

@@ -223,23 +223,25 @@ func WatchSpec(filepath string, fn func()) error {
 		filepath = "mv-spec.json"
 	}
 
-	watcher, err := os.Open(filepath)
+	info, err := os.Stat(filepath)
 	if err != nil {
 		return err
 	}
-	watcher.Close()
+	lastMod := info.ModTime()
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
 	for range ticker.C {
-		select {
-		case <-ticker.C:
-			if _, err := os.Stat(filepath); err == nil {
-				ReloadSpec()
-				if fn != nil {
-					fn()
-				}
+		info, err := os.Stat(filepath)
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(lastMod) {
+			lastMod = info.ModTime()
+			ReloadSpec()
+			if fn != nil {
+				fn()
 			}
 		}
 	}

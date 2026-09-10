@@ -50,8 +50,36 @@ mvspec version    # Print version
 mvspec fmt         # Format annotations in code
 mvspec validate   # Validate without generating
 mvspec embed      # Generate embedded docs handler and UI
+mvspec postman    # Export a Postman Collection (v2.1) from the spec
 mvspec remove     # Remove generated files (mv-spec.json, mv-docs/)
 ```
+
+### Export a Postman Collection
+
+```bash
+# Generate <title>.postman_collection.json from mv-spec.json
+mvspec postman
+
+# Custom input spec and output file
+mvspec postman -i mv-spec.json -o api.postman_collection.json
+```
+
+Then import the generated file into Postman via **File > Import**.
+
+Unlike importing `mv-spec.json` (OpenAPI) directly - where Postman builds
+request bodies from the JSON schema and produces empty, typed placeholders -
+`mvspec postman` fills each request body with the **real example values** taken
+from the annotation examples (`responses.<code>.examples[].request`). The
+result is a ready-to-send request per endpoint, grouped into folders by tag,
+with saved example responses attached.
+
+- **Request body**: first success (2xx) example request is used; falls back to
+  any example, then to a schema-generated placeholder when no example exists.
+- **URL**: uses a `{{baseUrl}}` collection variable defaulting to the first
+  configured server.
+- **Folders**: endpoints are grouped by their first `@Tags` value.
+- **Saved examples**: each `examples[]` entry becomes a saved Postman response
+  with its matching request body.
 
 ## Configuration
 
@@ -238,7 +266,7 @@ Add both request and response examples for each status code using `request:{...}
 ## Output
 
 Generates `mv-spec.json` (OpenAPI 3.0.3) that can be imported into:
-- Postman
+- Postman (or use `mvspec postman` for a collection with real example bodies)
 - Swagger UI
 - Redoc
 - Any OpenAPI tool

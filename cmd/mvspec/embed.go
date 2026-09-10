@@ -53,9 +53,6 @@ func runEmbed(cfg *config.Config) error {
 }
 
 func writeDefaultFile(path, content string) error {
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	}
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		return err
 	}
@@ -306,9 +303,17 @@ func getDefaultIndexHTML() string {
               <button class="add-row-btn" data-editor="headersEditor">+ Add Header</button>
             </div>
             <div class="tab-content hidden" id="bodyTab">
-              <input type="hidden" id="contentTypeSelect" value="form" />
+              <div class="content-type-selector">
+                <label class="auth-label">Body Type</label>
+                <select id="contentTypeSelect" class="content-type-select">
+                  <option value="none">None</option>
+                  <option value="json">Raw JSON</option>
+                  <option value="form">Form (URL-encoded)</option>
+                  <option value="form-data">Form (multipart)</option>
+                </select>
+              </div>
               <div id="jsonBodyEditor" class="body-editor hidden" placeholder='{ "key": "value" }'></div>
-              <div id="formBodyEditor" class="form-body-editor">
+              <div id="formBodyEditor" class="form-body-editor hidden">
                 <div class="kv-editor" id="formEditor"></div>
                 <button class="add-row-btn" data-editor="formEditor">+ Add Field</button>
               </div>
@@ -569,6 +574,10 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
 .try-btn:hover{opacity:0.9}
 .example-json{margin:8px 0 0;padding:8px;background:rgba(0,0,0,.2);border-radius:var(--radius-sm);font-size:12px;white-space:pre-wrap}
 .example-label{font-weight:600;margin:12px 0 4px;color:var(--text)}
+.example-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.example-chip{padding:4px 12px;background:var(--glass);border:1px solid var(--glass-border);border-radius:var(--radius-sm);cursor:pointer;font-size:11px;font-weight:500;color:var(--text-dim);transition:all .15s}
+.example-chip:hover{background:var(--surface-hover);color:var(--text);border-color:var(--primary)}
+.example-chip.active{background:var(--primary);color:#fff;border-color:var(--primary)}
 .result-section{margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--glass-border)}
 .result-section:last-child{border-bottom:none;margin-bottom:0;padding-bottom:0}
 .curl-command{background:rgba(0,0,0,.4);padding:10px;border-radius:var(--radius-sm);font-size:12px;overflow-x:auto}
@@ -831,17 +840,17 @@ func getDefaultAppJS(cfg *config.Config) string {
       li.innerHTML = '<span class="method-badge ' + entry.method.toLowerCase() + '">' +
         entry.method + '</span><span class="endpoint-path" title="' + escapeAttr(entry.path) + '">' +
         escapeHTML(entry.summary) + '</span>';
-      li.addEventListener("click", () => selectEndpoint(entry));
+      li.addEventListener("click", (e) => selectEndpoint(entry, e.currentTarget));
       list.appendChild(li);
     }
     group.appendChild(list);
     collectionsEl.appendChild(group);
   }
 
-  function selectEndpoint(entry) {
+  function selectEndpoint(entry, el) {
     currentEntry = entry;
     $$(".endpoint.active").forEach((el) => el.classList.remove("active"));
-    event.currentTarget.classList.add("active");
+    if (el) el.classList.add("active");
     methodSelect.value = entry.method;
     
     // Use selected server or first server from spec
@@ -890,14 +899,14 @@ func getDefaultAppJS(cfg *config.Config) string {
     
     if (entry.op.requestBody && entry.op.requestBody.content) {
       const contentKeys = Object.keys(entry.op.requestBody.content);
-      const hasJson = contentKeys.includes('application/json');
-      const hasMultipart = contentKeys.some(k => k.includes('multipart'));
-      const hasFormUrlEncoded = contentKeys.includes('application/x-www-form-urlencoded');
+      const hasJson = contentKeys.includes('application/json') || contentKeys.includes('json');
+      const hasMultipart = contentKeys.some(k => k.includes('multipart') || k === 'form-data');
+      const hasFormUrlEncoded = contentKeys.includes('application/x-www-form-urlencoded') || contentKeys.includes('form');
       
       if (hasJson) {
         detectedType = 'json';
         jsonBodyEditor.classList.remove('hidden');
-        const jsonContent = entry.op.requestBody.content["application/json"];
+        const jsonContent = entry.op.requestBody.content["application/json"] || entry.op.requestBody.content["json"];
         if (jsonContent && jsonContent.schema) {
           setBodyEditorValue(buildExampleBody(jsonContent.schema));
         }
@@ -908,8 +917,8 @@ func getDefaultAppJS(cfg *config.Config) string {
         formDataEl.innerHTML = '';
         
         // Get schema from spec and populate form fields
-        if (entry.op.requestBody && entry.op.requestBody.content && entry.op.requestBody.content["multipart/form-data"]) {
-          const schemaRef = entry.op.requestBody.content["multipart/form-data"].schema;
+        if (entry.op.requestBody && entry.op.requestBody.content && (entry.op.requestBody.content["multipart/form-data"] || entry.op.requestBody.content["form-data"])) {
+          const schemaRef = (entry.op.requestBody.content["multipart/form-data"] || entry.op.requestBody.content["form-data"]).schema;
           if (schemaRef && schemaRef.$ref) {
             const refName = schemaRef.$ref.split('/').pop();
             const schema = spec.components && spec.components.schemas && spec.components.schemas[refName];
@@ -961,6 +970,7 @@ func getDefaultAppJS(cfg *config.Config) string {
     }
     
     contentTypeInput.value = detectedType;
+    contentTypeInput.dispatchEvent(new Event('change'));
     
     if (bodyEditorInstance) {
       bodyEditorInstance.refresh();
@@ -978,19 +988,34 @@ func getDefaultAppJS(cfg *config.Config) string {
         examplesHTML += '<div class="response-header-row">'; 
         examplesHTML += '<span class="response-code ' + statusClass + '">' + code + '</span>';
         examplesHTML += '<span class="response-desc-text">' + description + '</span>';
-        if (resp.requestExample !== undefined) {
-          examplesHTML += '<button class="try-btn" onclick="tryRequestExample(' + code + ')">Try</button>';
-        }
         examplesHTML += '</div>';
 
-        if (resp.requestExample !== undefined) {
-          examplesHTML += '<div class="example-label">Request:</div>';
-          examplesHTML += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(resp.requestExample, null, 2)) + '</pre>';
-        }
-
-        if (resp.example !== undefined) {
-          examplesHTML += '<div class="example-label">Response:</div>';
-          examplesHTML += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(resp.example, null, 2)) + '</pre>';
+        if (resp.examples && resp.examples.length > 0) {
+          examplesHTML += '<div class="example-chips">';
+          resp.examples.forEach(function(ex, idx) {
+            examplesHTML += '<button class="example-chip' + (idx === 0 ? ' active' : '') + '" onclick="selectExample(\'' + code + '\', ' + idx + ')">' + ex.name + '</button>';
+          });
+          examplesHTML += '</div>';
+          var firstEx = resp.examples[0];
+          examplesHTML += '<div class="example-detail" id="example-detail-' + code + '">';
+          if (firstEx.request !== undefined) {
+            examplesHTML += '<div class="example-label">Request:</div>';
+            examplesHTML += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(firstEx.request, null, 2)) + '</pre>';
+          }
+          if (firstEx.response !== undefined) {
+            examplesHTML += '<div class="example-label">Response:</div>';
+            examplesHTML += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(firstEx.response, null, 2)) + '</pre>';
+          }
+          examplesHTML += '</div>';
+        } else if (resp.requestExample !== undefined || resp.example !== undefined) {
+          if (resp.requestExample !== undefined) {
+            examplesHTML += '<div class="example-label">Request:</div>';
+            examplesHTML += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(resp.requestExample, null, 2)) + '</pre>';
+          }
+          if (resp.example !== undefined) {
+            examplesHTML += '<div class="example-label">Response:</div>';
+            examplesHTML += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(resp.example, null, 2)) + '</pre>';
+          }
         }
         examplesHTML += '</div>';
       }
@@ -1032,17 +1057,40 @@ func getDefaultAppJS(cfg *config.Config) string {
     return "{}";
   }
 
-  // --- Try Request Example ---
-  function tryRequestExample(code) {
+  // --- Select Example ---
+  function selectExample(code, index) {
     if (!currentEntry || !currentEntry.op.responses || !currentEntry.op.responses[code]) return;
-    const resp = currentEntry.op.responses[code];
-    if (resp.requestExample !== undefined) {
-      setBodyEditorValue(JSON.stringify(resp.requestExample, null, 2));
-      // Switch to Body tab
+    var resp = currentEntry.op.responses[code];
+    if (!resp.examples || !resp.examples[index]) return;
+    var ex = resp.examples[index];
+
+    var detail = document.getElementById('example-detail-' + code);
+    if (detail) {
+      var container = detail.parentElement;
+      var chips = container.querySelectorAll('.example-chip');
+      chips.forEach(function(c) { c.classList.remove('active'); });
+      if (chips[index]) chips[index].classList.add('active');
+    }
+
+    if (ex.request !== undefined) {
+      setBodyEditorValue(JSON.stringify(ex.request, null, 2));
       document.querySelector('.request-panel .tabs .tab[data-tab="body"]').click();
     }
+
+    if (detail) {
+      var html = '';
+      if (ex.request !== undefined) {
+        html += '<div class="example-label">Request:</div>';
+        html += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(ex.request, null, 2)) + '</pre>';
+      }
+      if (ex.response !== undefined) {
+        html += '<div class="example-label">Response:</div>';
+        html += '<pre class="example-json">' + syntaxHighlight(JSON.stringify(ex.response, null, 2)) + '</pre>';
+      }
+      detail.innerHTML = html;
+    }
   }
-  window.tryRequestExample = tryRequestExample;
+  window.selectExample = selectExample;
 
   // --- Toggle Sidebar ---
   function toggleSidebar() {
@@ -1402,7 +1450,7 @@ func getDefaultAppJS(cfg *config.Config) string {
     }
   });
 
-// --- Body Editor (CodeMirror) ---
+  // --- Body Editor (CodeMirror) ---
   function setupBodyEditor() {
     const bodyEditorEl = document.getElementById('jsonBodyEditor');
     if (!bodyEditorEl) return;
@@ -1421,6 +1469,28 @@ func getDefaultAppJS(cfg *config.Config) string {
     
     bodyEditorInstance.on('change', function() {
       // Value is automatically available via bodyEditorInstance.getValue()
+    });
+
+    // Content type switch handler
+    const contentTypeSelect = document.getElementById('contentTypeSelect');
+    contentTypeSelect.addEventListener('change', function() {
+      const type = this.value;
+      const jsonBodyEditor = document.getElementById('jsonBodyEditor');
+      const formBodyEditor = document.getElementById('formBodyEditor');
+      const formDataEditor = document.getElementById('formDataEditor');
+
+      jsonBodyEditor.classList.add('hidden');
+      formBodyEditor.classList.add('hidden');
+      formDataEditor.classList.add('hidden');
+
+      if (type === 'json') {
+        jsonBodyEditor.classList.remove('hidden');
+        setTimeout(() => bodyEditorInstance.refresh(), 50);
+      } else if (type === 'form') {
+        formBodyEditor.classList.remove('hidden');
+      } else if (type === 'form-data') {
+        formDataEditor.classList.remove('hidden');
+      }
     });
   }
 
