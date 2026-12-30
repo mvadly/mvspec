@@ -281,12 +281,16 @@ mvspec embed
 
 This creates:
 - `mv-docs/docs.go` - Go handler for serving the docs
+<<<<<<< HEAD
 - `mv-docs/index.html` - Custom API testing UI
 - `mv-docs/assets/` - Bundled CodeMirror (CSS/JS) and Inter / Fira Code fonts
 
 All assets are embedded in the generated package and served locally under `/mvdocs/assets/`.
 No external CDN or Google Fonts requests are made, so the docs work without internet access.
 Re-run `mvspec embed` after upgrading mvspec to refresh `mv-docs/`.
+=======
+- `mv-docs/index.html` - Custom API testing UI (single-file, CSS/JS embedded)
+>>>>>>> 33e290f38d051b4e2ad3d3f91c5ba0047732bc8b
 
 ### UI Features
 
