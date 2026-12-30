@@ -5,8 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"io/fs"
 	"path/filepath"
 
+	"github.com/mvadly/mvspec/internal/assets"
 	"github.com/mvadly/mvspec/internal/config"
 )
 
@@ -36,14 +38,12 @@ func runEmbed(cfg *config.Config) error {
 	}
 	fmt.Printf("Generated %s\n", path)
 
-	if err := writeDefaultFile(filepath.Join(dir, "index.html"), getDefaultIndexHTML()); err != nil {
+	if err := writeDefaultFile(filepath.Join(dir, "index.html"), getDefaultIndexHTML(cfg)); err != nil {
 		return err
 	}
-	if err := writeDefaultFile(filepath.Join(dir, "styles.css"), getDefaultStyles()); err != nil {
-		return err
-	}
-	if err := writeDefaultFile(filepath.Join(dir, "app.js"), getDefaultAppJS(cfg)); err != nil {
-		return err
+
+	if err := writeAssets(filepath.Join(dir, "assets")); err != nil {
+		return fmt.Errorf("write assets: %w", err)
 	}
 
 	fmt.Printf("\nUsage: r.GET(\"/mvdocs/*path\", gin.WrapH(mvdocs.MvHandler()))\n")
@@ -69,13 +69,15 @@ func getDocsContent(cfg *config.Config) string {
 		"\n" +
 		"import (\n" +
 		"\t\"embed\"\n" +
+		"\t\"mime\"\n" +
 		"\t\"net/http\"\n" +
 		"\t\"os\"\n" +
+		"\tpath_ \"path\"\n" +
 		"\t\"strings\"\n" +
 		"\t\"sync\"\n" +
 		")\n" +
 		"\n" +
-		"//go:embed index.html styles.css app.js\n" +
+		"//go:embed index.html assets\n" +
 		"var staticFiles embed.FS\n" +
 		"\n" +
 		"var specOnce sync.Once\n" +
@@ -109,30 +111,23 @@ func getDocsContent(cfg *config.Config) string {
 		"\tfilePath := strings.TrimPrefix(path, \"/mvdocs\")\n" +
 		"\tfilePath = strings.TrimPrefix(filePath, \"/\")\n" +
 		"\n" +
-		"\tif filePath == \"\" || filePath == \"index.html\" {\n" +
-		"\t\tw.Header().Set(\"Content-Type\", \"text/html\")\n" +
-		"\t\tserveEmbedded(w, \"index.html\")\n" +
-		"\t\treturn\n" +
-		"\t}\n" +
-		"\n" +
 		"\tif filePath == \"mv-spec.json\" {\n" +
 		"\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n" +
 		"\t\tserveSpec(w)\n" +
 		"\t\treturn\n" +
 		"\t}\n" +
 		"\n" +
-		"\tstaticExt := map[string]string{\n" +
-		"\t\t\"styles.css\": \"text/css\",\n" +
-		"\t\t\"app.js\": \"application/javascript\",\n" +
-		"\t\t\"index.html\": \"text/html\",\n" +
-		"\t}\n" +
-		"\n" +
-		"\tfor filename, contentType := range staticExt {\n" +
-		"\t\tif filePath == filename {\n" +
-		"\t\t\tw.Header().Set(\"Content-Type\", contentType)\n" +
-		"\t\t\tserveEmbedded(w, filename)\n" +
+		"\tif strings.HasPrefix(filePath, \"assets/\") {\n" +
+		"\t\tif data, err := staticFiles.ReadFile(filePath); err == nil {\n" +
+		"\t\t\tif ct := mime.TypeByExtension(path_.Ext(filePath)); ct != \"\" {\n" +
+		"\t\t\t\tw.Header().Set(\"Content-Type\", ct)\n" +
+		"\t\t\t}\n" +
+		"\t\t\tw.Header().Set(\"Cache-Control\", \"public, max-age=86400\")\n" +
+		"\t\t\tw.Write(data)\n" +
 		"\t\t\treturn\n" +
 		"\t\t}\n" +
+		"\t\thttp.NotFound(w, r)\n" +
+		"\t\treturn\n" +
 		"\t}\n" +
 		"\n" +
 		"\tw.Header().Set(\"Content-Type\", \"text/html\")\n" +
@@ -169,231 +164,25 @@ func getDocsContent(cfg *config.Config) string {
 		"}\n"
 }
 
-func getDefaultIndexHTML() string {
+func getDefaultIndexHTML(cfg *config.Config) string {
+	defaultEnvVars := "{}"
+	if len(cfg.EnvVars) > 0 {
+		envMap := make(map[string]string)
+		for _, e := range cfg.EnvVars {
+			envMap[e.Name] = e.Value
+		}
+		b, _ := json.Marshal(envMap)
+		defaultEnvVars = string(b)
+	}
+
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MVAPI Docs</title>
-  <link rel="stylesheet" href="styles.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/dracula.min.css">
-</head>
-<body>
-  <div class="app">
-    <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <h1 class="logo">MV<span>API</span></h1>
-        <button class="env-btn" id="envBtn" title="Environment Variables">⚙</button>
-      </div>
-      <div class="sidebar-search">
-        <input type="text" id="searchInput" placeholder="Search endpoints..." />
-      </div>
-      <nav class="collections" id="collections"></nav>
-      <div class="sidebar-section">
-        <h3 class="section-title" id="historyToggle">History <span class="chevron">▾</span></h3>
-        <ul class="history-list" id="historyList"></ul>
-      </div>
-    </aside>
-
-    <!-- Main Content -->
-    <main class="main">
-      <!-- API Header -->
-      <div class="api-header" id="apiHeader">
-        <h1 class="api-title" id="apiTitle">API Title</h1>
-        <p class="api-description" id="apiDescription">API description</p>
-      </div>
-
-      <!-- Request Bar (always top, not affected by toggle) -->
-      <div class="request-bar-wrapper">
-        <button id="sidebarToggle" class="sidebar-toggle" onclick="toggleSidebar()" title="Toggle Sidebar">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-            <line x1="3" y1="4" x2="13" y2="4"></line>
-            <line x1="3" y1="8" x2="13" y2="8"></line>
-            <line x1="3" y1="12" x2="13" y2="12"></line>
-          </svg>
-        </button>
-        <select id="methodSelect" class="method-select">
-          <option value="GET">GET</option>
-          <option value="POST">POST</option>
-          <option value="PUT">PUT</option>
-          <option value="PATCH">PATCH</option>
-          <option value="DELETE">DELETE</option>
-          <option value="HEAD">HEAD</option>
-          <option value="OPTIONS">OPTIONS</option>
-        </select>
-        <select id="serverSelect" class="server-select" style="display:none"></select>
-        <input type="text" id="urlInput" class="url-input" placeholder="Enter request URL or path..." />
-        <button id="sendBtn" class="send-btn">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="22" y1="2" x2="11" y2="13"></line>
-            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-          </svg>
-        </button>
-      </div>
-
-      <!-- Panels (affected by toggle) -->
-      <div class="panels-layout" id="panelsLayout">
-        <!-- Column 1: Request Panel -->
-        <div class="col-request">
-          <div class="request-panel">
-            <div class="tabs">
-              <button class="tab active" data-tab="auth">Auth</button>
-              <button class="tab" data-tab="headers">Header</button>
-              <button class="tab" data-tab="body">Body</button>
-              <button class="tab" data-tab="examples">Example</button>
-            </div>
-            <div class="tab-content" id="authTab">
-              <div class="auth-section">
-                <label class="auth-label">Type</label>
-                <select id="authType" class="auth-type-select">
-                  <option value="none">No Auth</option>
-                  <option value="basic">Basic Auth</option>
-                  <option value="bearer">Bearer Token</option>
-                  <option value="custom">Custom</option>
-                </select>
-              </div>
-              <div id="basicAuthFields" class="auth-fields hidden">
-                <div class="auth-section">
-                  <label class="auth-label">Username</label>
-                  <input type="text" id="basicUsername" class="auth-input" placeholder="Username" />
-                </div>
-                <div class="auth-section">
-                  <label class="auth-label">Password</label>
-                  <input type="password" id="basicPassword" class="auth-input" placeholder="Password" />
-                </div>
-              </div>
-              <div id="bearerAuthFields" class="auth-fields hidden">
-                <div class="auth-section">
-                  <label class="auth-label">Token</label>
-                  <input type="text" id="bearerToken" class="auth-input" placeholder="Bearer token" />
-                </div>
-              </div>
-              <div id="customAuthFields" class="auth-fields hidden">
-                <div class="auth-section">
-                  <label class="auth-label">Header Name</label>
-                  <input type="text" id="customAuthKey" class="auth-input" placeholder="Authorization" />
-                </div>
-                <div class="auth-section">
-                  <label class="auth-label">Header Value</label>
-                  <input type="text" id="customAuthValue" class="auth-input" placeholder="Token value" />
-                </div>
-              </div>
-            </div>
-            <div class="tab-content hidden" id="headersTab">
-              <div class="kv-editor" id="paramsEditor">
-                <div class="kv-row">
-                  <input type="text" placeholder="Key" class="kv-key" />
-                  <input type="text" placeholder="Value" class="kv-value" />
-                  <button class="kv-remove">×</button>
-                </div>
-              </div>
-              <button class="add-row-btn" data-editor="paramsEditor">+ Add Param</button>
-              <div class="kv-editor" id="headersEditor" style="margin-top:12px">
-                <div class="kv-row">
-                  <input type="text" placeholder="Header Key" class="kv-key" />
-                  <input type="text" placeholder="Header Value" class="kv-value" />
-                  <button class="kv-remove">×</button>
-                </div>
-              </div>
-              <button class="add-row-btn" data-editor="headersEditor">+ Add Header</button>
-            </div>
-            <div class="tab-content hidden" id="bodyTab">
-              <div class="content-type-selector">
-                <label class="auth-label">Body Type</label>
-                <select id="contentTypeSelect" class="content-type-select">
-                  <option value="none">None</option>
-                  <option value="json">Raw JSON</option>
-                  <option value="form">Form (URL-encoded)</option>
-                  <option value="form-data">Form (multipart)</option>
-                </select>
-              </div>
-              <div id="jsonBodyEditor" class="body-editor hidden" placeholder='{ "key": "value" }'></div>
-              <div id="formBodyEditor" class="form-body-editor hidden">
-                <div class="kv-editor" id="formEditor"></div>
-                <button class="add-row-btn" data-editor="formEditor">+ Add Field</button>
-              </div>
-              <div id="formDataEditor" class="form-body-editor hidden">
-                <div class="kv-editor" id="formDataFields"></div>
-                <button class="add-row-btn" data-editor="formDataFields">+ Add Field</button>
-                <div class="file-input-row">
-                  <input type="text" class="kv-key" placeholder="Field name (e.g., file)" />
-                  <input type="file" class="file-input" id="fileInput" />
-                </div>
-              </div>
-            </div>
-            <div class="tab-content hidden" id="examplesTab">
-              <pre id="examplesOutput" class="response-output"></pre>
-            </div>
-          </div>
-        </div>
-
-        <!-- Column 2: Response Panel -->
-        <div class="col-response">
-          <div class="response-panel">
-            <div class="response-meta" id="responseMeta">
-              <span class="response-status" id="responseStatus"></span>
-              <span class="response-time" id="responseTime"></span>
-              <span class="response-size" id="responseSize"></span>
-            </div>
-            <div class="response-tabs">
-              <button class="tab active" data-restab="responseResult">Result</button>
-              <button class="tab" data-restab="responseHeaders">Headers</button>
-              <button class="tab" data-restab="requestSent">Request</button>
-            </div>
-            <div class="response-content" id="responseResult">
-              <pre id="responseOutput" class="response-output"><code>No response yet. Send a request to see results.</code></pre>
-            </div>
-            <div class="response-content hidden" id="responseHeaders">
-              <pre id="responseHeadersOutput" class="response-output"><code>No response headers</code></pre>
-            </div>
-            <div class="response-content hidden" id="requestSent">
-              <pre id="requestSentOutput" class="response-output"><code>No request headers</code></pre>
-            </div>
-          </div>
-        </div>
-      </div>
-    </main>
-  </div>
-
-  <!-- Environment Variables Modal -->
-  <div class="modal-overlay hidden" id="envModal">
-    <div class="modal">
-      <div class="modal-header">
-        <h2>Environment Variables</h2>
-        <button class="modal-close" id="envClose">×</button>
-      </div>
-      <div class="modal-body">
-        <p class="modal-hint">Use <code>{{variable}}</code> in URLs, headers, and body.</p>
-        <div class="kv-editor" id="envEditor">
-          <div class="kv-row">
-            <input type="text" placeholder="Variable name" class="kv-key" />
-            <input type="text" placeholder="Value" class="kv-value" />
-            <button class="kv-remove">×</button>
-          </div>
-        </div>
-        <button class="add-row-btn" data-editor="envEditor">+ Add Variable</button>
-      </div>
-<div class="modal-footer">
-          <button class="env-reset-btn" id="envReset">Reset to Defaults</button>
-          <button class="send-btn" id="envSave">Save</button>
-        </div>
-    </div>
-  </div>
-
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
-  <script src="app.js"></script>
-</body>
-</html>`
-}
-
-func getDefaultStyles() string {
-	return `*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  <style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
   --bg:#0F172A;--surface:rgba(16,185,129,.06);--surface-hover:rgba(16,185,129,.12);
   --glass:rgba(16,185,129,.08);--glass-border:rgba(16,185,129,.18);
@@ -661,24 +450,219 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
   .endpoint{padding:6px 8px 6px 12px;font-size:12px}
   .tag-name{font-size:11px}
   .modal{width:95%;max-width:none;margin:10px}
-}`
 }
+  </style>
+  <link rel="stylesheet" href="/mvdocs/assets/fonts.css">
+  <link rel="stylesheet" href="/mvdocs/assets/codemirror.css">
+  <link rel="stylesheet" href="/mvdocs/assets/dracula.css">
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <h1 class="logo">MV<span>API</span></h1>
+        <button class="env-btn" id="envBtn" title="Environment Variables">⚙</button>
+      </div>
+      <div class="sidebar-search">
+        <input type="text" id="searchInput" placeholder="Search endpoints..." />
+      </div>
+      <nav class="collections" id="collections"></nav>
+      <div class="sidebar-section">
+        <h3 class="section-title" id="historyToggle">History <span class="chevron">▾</span></h3>
+        <ul class="history-list" id="historyList"></ul>
+      </div>
+    </aside>
 
-func getDefaultAppJS(cfg *config.Config) string {
-	// Build default env vars from config
-	var defaultEnvVars string
-	if len(cfg.EnvVars) > 0 {
-		envMap := make(map[string]string)
-		for _, e := range cfg.EnvVars {
-			envMap[e.Name] = e.Value
-		}
-		b, _ := json.Marshal(envMap)
-		defaultEnvVars = string(b)
-	} else {
-		defaultEnvVars = "{}"
-	}
+    <!-- Main Content -->
+    <main class="main">
+      <!-- API Header -->
+      <div class="api-header" id="apiHeader">
+        <h1 class="api-title" id="apiTitle">API Title</h1>
+        <p class="api-description" id="apiDescription">API description</p>
+      </div>
 
-	return `(function(){
+      <!-- Request Bar (always top, not affected by toggle) -->
+      <div class="request-bar-wrapper">
+        <button id="sidebarToggle" class="sidebar-toggle" onclick="toggleSidebar()" title="Toggle Sidebar">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <line x1="3" y1="4" x2="13" y2="4"></line>
+            <line x1="3" y1="8" x2="13" y2="8"></line>
+            <line x1="3" y1="12" x2="13" y2="12"></line>
+          </svg>
+        </button>
+        <select id="methodSelect" class="method-select">
+          <option value="GET">GET</option>
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+          <option value="PATCH">PATCH</option>
+          <option value="DELETE">DELETE</option>
+          <option value="HEAD">HEAD</option>
+          <option value="OPTIONS">OPTIONS</option>
+        </select>
+        <select id="serverSelect" class="server-select" style="display:none"></select>
+        <input type="text" id="urlInput" class="url-input" placeholder="Enter request URL or path..." />
+        <button id="sendBtn" class="send-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Panels (affected by toggle) -->
+      <div class="panels-layout" id="panelsLayout">
+        <!-- Column 1: Request Panel -->
+        <div class="col-request">
+          <div class="request-panel">
+            <div class="tabs">
+              <button class="tab active" data-tab="auth">Auth</button>
+              <button class="tab" data-tab="headers">Header</button>
+              <button class="tab" data-tab="body">Body</button>
+              <button class="tab" data-tab="examples">Example</button>
+            </div>
+            <div class="tab-content" id="authTab">
+              <div class="auth-section">
+                <label class="auth-label">Type</label>
+                <select id="authType" class="auth-type-select">
+                  <option value="none">No Auth</option>
+                  <option value="basic">Basic Auth</option>
+                  <option value="bearer">Bearer Token</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              <div id="basicAuthFields" class="auth-fields hidden">
+                <div class="auth-section">
+                  <label class="auth-label">Username</label>
+                  <input type="text" id="basicUsername" class="auth-input" placeholder="Username" />
+                </div>
+                <div class="auth-section">
+                  <label class="auth-label">Password</label>
+                  <input type="password" id="basicPassword" class="auth-input" placeholder="Password" />
+                </div>
+              </div>
+              <div id="bearerAuthFields" class="auth-fields hidden">
+                <div class="auth-section">
+                  <label class="auth-label">Token</label>
+                  <input type="text" id="bearerToken" class="auth-input" placeholder="Bearer token" />
+                </div>
+              </div>
+              <div id="customAuthFields" class="auth-fields hidden">
+                <div class="auth-section">
+                  <label class="auth-label">Header Name</label>
+                  <input type="text" id="customAuthKey" class="auth-input" placeholder="Authorization" />
+                </div>
+                <div class="auth-section">
+                  <label class="auth-label">Header Value</label>
+                  <input type="text" id="customAuthValue" class="auth-input" placeholder="Token value" />
+                </div>
+              </div>
+            </div>
+            <div class="tab-content hidden" id="headersTab">
+              <div class="kv-editor" id="paramsEditor">
+                <div class="kv-row">
+                  <input type="text" placeholder="Key" class="kv-key" />
+                  <input type="text" placeholder="Value" class="kv-value" />
+                  <button class="kv-remove">×</button>
+                </div>
+              </div>
+              <button class="add-row-btn" data-editor="paramsEditor">+ Add Param</button>
+              <div class="kv-editor" id="headersEditor" style="margin-top:12px">
+                <div class="kv-row">
+                  <input type="text" placeholder="Header Key" class="kv-key" />
+                  <input type="text" placeholder="Header Value" class="kv-value" />
+                  <button class="kv-remove">×</button>
+                </div>
+              </div>
+              <button class="add-row-btn" data-editor="headersEditor">+ Add Header</button>
+            </div>
+            <div class="tab-content hidden" id="bodyTab">
+              <div class="content-type-selector">
+                <label class="auth-label">Body Type</label>
+                <select id="contentTypeSelect" class="content-type-select">
+                  <option value="none">None</option>
+                  <option value="json">Raw JSON</option>
+                  <option value="form">Form (URL-encoded)</option>
+                  <option value="form-data">Form (multipart)</option>
+                </select>
+              </div>
+              <div id="jsonBodyEditor" class="body-editor hidden" placeholder='{ "key": "value" }'></div>
+              <div id="formBodyEditor" class="form-body-editor hidden">
+                <div class="kv-editor" id="formEditor"></div>
+                <button class="add-row-btn" data-editor="formEditor">+ Add Field</button>
+              </div>
+              <div id="formDataEditor" class="form-body-editor hidden">
+                <div class="kv-editor" id="formDataFields"></div>
+                <button class="add-row-btn" data-editor="formDataFields">+ Add Field</button>
+                <div class="file-input-row">
+                  <input type="text" class="kv-key" placeholder="Field name (e.g., file)" />
+                  <input type="file" class="file-input" id="fileInput" />
+                </div>
+              </div>
+            </div>
+            <div class="tab-content hidden" id="examplesTab">
+              <pre id="examplesOutput" class="response-output"></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Column 2: Response Panel -->
+        <div class="col-response">
+          <div class="response-panel">
+            <div class="response-meta" id="responseMeta">
+              <span class="response-status" id="responseStatus"></span>
+              <span class="response-time" id="responseTime"></span>
+              <span class="response-size" id="responseSize"></span>
+            </div>
+            <div class="response-tabs">
+              <button class="tab active" data-restab="responseResult">Result</button>
+              <button class="tab" data-restab="responseHeaders">Headers</button>
+              <button class="tab" data-restab="requestSent">Request</button>
+            </div>
+            <div class="response-content" id="responseResult">
+              <pre id="responseOutput" class="response-output"><code>No response yet. Send a request to see results.</code></pre>
+            </div>
+            <div class="response-content hidden" id="responseHeaders">
+              <pre id="responseHeadersOutput" class="response-output"><code>No response headers</code></pre>
+            </div>
+            <div class="response-content hidden" id="requestSent">
+              <pre id="requestSentOutput" class="response-output"><code>No request headers</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Environment Variables Modal -->
+  <div class="modal-overlay hidden" id="envModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Environment Variables</h2>
+        <button class="modal-close" id="envClose">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-hint">Use <code>{{variable}}</code> in URLs, headers, and body.</p>
+        <div class="kv-editor" id="envEditor">
+          <div class="kv-row">
+            <input type="text" placeholder="Variable name" class="kv-key" />
+            <input type="text" placeholder="Value" class="kv-value" />
+            <button class="kv-remove">×</button>
+          </div>
+        </div>
+        <button class="add-row-btn" data-editor="envEditor">+ Add Variable</button>
+      </div>
+<div class="modal-footer">
+          <button class="env-reset-btn" id="envReset">Reset to Defaults</button>
+          <button class="send-btn" id="envSave">Save</button>
+        </div>
+    </div>
+  </div>
+
+  <script src="/mvdocs/assets/codemirror.js"></script>
+  <script src="/mvdocs/assets/javascript.js"></script>
+  <script>
+(function(){
   "use strict";
 
   // --- State ---
@@ -1450,7 +1434,7 @@ func getDefaultAppJS(cfg *config.Config) string {
     }
   });
 
-  // --- Body Editor (CodeMirror) ---
+// --- Body Editor (CodeMirror) ---
   function setupBodyEditor() {
     const bodyEditorEl = document.getElementById('jsonBodyEditor');
     if (!bodyEditorEl) return;
@@ -1564,5 +1548,28 @@ func getDefaultAppJS(cfg *config.Config) string {
     if (bytes < 1024) return bytes + " B";
     return (bytes / 1024).toFixed(1) + " KB";
   }
-})();`
+})();
+  </script>
+</body>
+</html>`
+}
+
+// writeAssets copies the bundled CSS, JS and font files into dir so the
+// generated docs do not depend on external URLs.
+func writeAssets(dir string) error {
+	src := assets.MvDocs()
+	return fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dir, filepath.FromSlash(p))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		data, err := fs.ReadFile(src, p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0644)
+	})
 }
