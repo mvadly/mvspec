@@ -5,8 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"io/fs"
 	"path/filepath"
 
+	"github.com/mvadly/mvspec/internal/assets"
 	"github.com/mvadly/mvspec/internal/config"
 )
 
@@ -40,6 +42,10 @@ func runEmbed(cfg *config.Config) error {
 		return err
 	}
 
+	if err := writeAssets(filepath.Join(dir, "assets")); err != nil {
+		return fmt.Errorf("write assets: %w", err)
+	}
+
 	fmt.Printf("\nUsage: r.GET(\"/mvdocs/*path\", gin.WrapH(mvdocs.MvHandler()))\n")
 	fmt.Printf("Access: http://localhost:<port>/mvdocs\n")
 
@@ -63,13 +69,15 @@ func getDocsContent(cfg *config.Config) string {
 		"\n" +
 		"import (\n" +
 		"\t\"embed\"\n" +
+		"\t\"mime\"\n" +
 		"\t\"net/http\"\n" +
 		"\t\"os\"\n" +
+		"\tpath_ \"path\"\n" +
 		"\t\"strings\"\n" +
 		"\t\"sync\"\n" +
 		")\n" +
 		"\n" +
-		"//go:embed index.html\n" +
+		"//go:embed index.html assets\n" +
 		"var staticFiles embed.FS\n" +
 		"\n" +
 		"var specOnce sync.Once\n" +
@@ -106,6 +114,19 @@ func getDocsContent(cfg *config.Config) string {
 		"\tif filePath == \"mv-spec.json\" {\n" +
 		"\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n" +
 		"\t\tserveSpec(w)\n" +
+		"\t\treturn\n" +
+		"\t}\n" +
+		"\n" +
+		"\tif strings.HasPrefix(filePath, \"assets/\") {\n" +
+		"\t\tif data, err := staticFiles.ReadFile(filePath); err == nil {\n" +
+		"\t\t\tif ct := mime.TypeByExtension(path_.Ext(filePath)); ct != \"\" {\n" +
+		"\t\t\t\tw.Header().Set(\"Content-Type\", ct)\n" +
+		"\t\t\t}\n" +
+		"\t\t\tw.Header().Set(\"Cache-Control\", \"public, max-age=86400\")\n" +
+		"\t\t\tw.Write(data)\n" +
+		"\t\t\treturn\n" +
+		"\t\t}\n" +
+		"\t\thttp.NotFound(w, r)\n" +
 		"\t\treturn\n" +
 		"\t}\n" +
 		"\n" +
@@ -431,10 +452,9 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
   .modal{width:95%;max-width:none;margin:10px}
 }
   </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/dracula.min.css">
+  <link rel="stylesheet" href="/mvdocs/assets/fonts.css">
+  <link rel="stylesheet" href="/mvdocs/assets/codemirror.css">
+  <link rel="stylesheet" href="/mvdocs/assets/dracula.css">
 </head>
 <body>
   <div class="app">
@@ -639,8 +659,8 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
     </div>
   </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+  <script src="/mvdocs/assets/codemirror.js"></script>
+  <script src="/mvdocs/assets/javascript.js"></script>
   <script>
 (function(){
   "use strict";
@@ -1532,4 +1552,24 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
   </script>
 </body>
 </html>`
+}
+
+// writeAssets copies the bundled CSS, JS and font files into dir so the
+// generated docs do not depend on external URLs.
+func writeAssets(dir string) error {
+	src := assets.MvDocs()
+	return fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dir, filepath.FromSlash(p))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		data, err := fs.ReadFile(src, p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0644)
+	})
 }

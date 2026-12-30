@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io/fs"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mvadly/mvspec/internal/assets"
 )
 
 var (
@@ -38,7 +43,7 @@ const swaggerIndexHTML = `<!DOCTYPE html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>API Documentation - {{.Title}}</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.0/swagger-ui.css">
+  <link rel="stylesheet" href="/mvdocs/assets/swagger-ui.css">
   <style>
     html { box-sizing: border-box; }
     *, *:before, *:after { box-sizing: inherit; }
@@ -51,8 +56,8 @@ const swaggerIndexHTML = `<!DOCTYPE html>
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.0/swagger-ui-bundle.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.0/swagger-ui-standalone-preset.js"></script>
+  <script src="/mvdocs/assets/swagger-ui-bundle.js"></script>
+  <script src="/mvdocs/assets/swagger-ui-standalone-preset.js"></script>
   <script>
     window.onload = function() {
       const params = new URLSearchParams(window.location.search);
@@ -130,12 +135,30 @@ func serveSwaggerUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if i := strings.Index(path, "/assets/"); i >= 0 && (i == 0 || path[:i] == "/mvdocs") {
+		serveAsset(w, r, path[i+len("/assets/"):])
+		return
+	}
+
 	if path == "/mv-spec.json" || path == "/mvdocs/mv-spec.json" {
 		serveSpec(w, r)
 		return
 	}
 
 	http.NotFound(w, r)
+}
+
+func serveAsset(w http.ResponseWriter, r *http.Request, name string) {
+	data, err := fs.ReadFile(assets.Swagger(), name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Write(data)
 }
 
 func serveIndex(w http.ResponseWriter, r *http.Request) {
