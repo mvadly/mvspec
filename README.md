@@ -281,9 +281,7 @@ mvspec embed
 
 This creates:
 - `mv-docs/docs.go` - Go handler for serving the docs
-- `mv-docs/index.html` - Custom API testing UI with green glass theme
-- `mv-docs/styles.css` - Styling
-- `mv-docs/app.js` - UI logic
+- `mv-docs/index.html` - Custom API testing UI (single-file, CSS/JS embedded)
 
 ### UI Features
 
